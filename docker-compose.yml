@@ -1,0 +1,145 @@
+services:
+  postgres-source:
+    image: postgres:16-alpine
+    container_name: warehouse-postgres-source
+    mem_limit: 768m
+    environment:
+      POSTGRES_DB: ${SOURCE_DB_NAME:-tpch_source}
+      POSTGRES_USER: ${SOURCE_DB_USER:-tpch}
+      POSTGRES_PASSWORD: ${SOURCE_DB_PASSWORD:-tpch_pass}
+    command:
+      - postgres
+      - -c
+      - wal_level=logical
+      - -c
+      - max_wal_senders=10
+      - -c
+      - max_replication_slots=10
+      - -c
+      - max_slot_wal_keep_size=1024MB
+      - -c
+      - shared_buffers=256MB
+    ports:
+      - "${SOURCE_PG_PORT:-15432}:5432"
+    volumes:
+      - pg_source_data:/var/lib/postgresql/data
+      - ./infra/postgres-source:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${SOURCE_DB_USER:-tpch} -d ${SOURCE_DB_NAME:-tpch_source}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  postgres-warehouse:
+    image: postgres:16-alpine
+    container_name: warehouse-postgres-dw
+    mem_limit: 1536m
+    environment:
+      POSTGRES_DB: ${WAREHOUSE_DB_NAME:-warehouse}
+      POSTGRES_USER: ${WAREHOUSE_DB_USER:-warehouse}
+      POSTGRES_PASSWORD: ${WAREHOUSE_DB_PASSWORD:-warehouse_pass}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - work_mem=32MB
+      - -c
+      - maintenance_work_mem=128MB
+    ports:
+      - "${WAREHOUSE_PG_PORT:-15433}:5432"
+    volumes:
+      - pg_warehouse_data:/var/lib/postgresql/data
+      - ./infra/postgres-warehouse:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${WAREHOUSE_DB_USER:-warehouse} -d ${WAREHOUSE_DB_NAME:-warehouse}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  kafka:
+    image: apache/kafka:3.8.1
+    container_name: warehouse-kafka
+    mem_limit: 1024m
+    environment:
+      KAFKA_HEAP_OPTS: "-Xms384m -Xmx512m"
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_LISTENERS: "PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,EXTERNAL://0.0.0.0:19092"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:9092,EXTERNAL://localhost:${KAFKA_PORT:-19092}"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:9093"
+      KAFKA_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_NUM_PARTITIONS: "1"
+      KAFKA_LOG_RETENTION_BYTES: "536870912"
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+    ports:
+      - "${KAFKA_PORT:-19092}:19092"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+
+  connect:
+    image: quay.io/debezium/connect:2.7.3.Final
+    container_name: warehouse-debezium-connect
+    mem_limit: 1280m
+    depends_on:
+      postgres-source:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      HEAP_OPTS: "-Xms384m -Xmx768m"
+      BOOTSTRAP_SERVERS: "kafka:9092"
+      GROUP_ID: "tpch-connect-cluster"
+      CONFIG_STORAGE_TOPIC: "connect_configs"
+      OFFSET_STORAGE_TOPIC: "connect_offsets"
+      STATUS_STORAGE_TOPIC: "connect_status"
+      CONFIG_STORAGE_REPLICATION_FACTOR: "1"
+      OFFSET_STORAGE_REPLICATION_FACTOR: "1"
+      STATUS_STORAGE_REPLICATION_FACTOR: "1"
+      KEY_CONVERTER: "org.apache.kafka.connect.json.JsonConverter"
+      VALUE_CONVERTER: "org.apache.kafka.connect.json.JsonConverter"
+      KEY_CONVERTER_SCHEMAS_ENABLE: "false"
+      VALUE_CONVERTER_SCHEMAS_ENABLE: "false"
+    ports:
+      - "${CONNECT_PORT:-18083}:8083"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8083/connectors >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+
+  etl:
+    build:
+      context: ./etl
+      dockerfile: Dockerfile
+    container_name: warehouse-moonscript-etl
+    mem_limit: 512m
+    env_file:
+      - .env
+    working_dir: /app/etl
+    depends_on:
+      postgres-warehouse:
+        condition: service_healthy
+    volumes:
+      - ./etl:/app/etl
+      - ./data:/app/data
+      - ./benchmarks:/app/benchmarks
+      - ./bi:/app/bi
+      - ./infra:/app/infra
+    command: ["tail", "-f", "/dev/null"]
+
+volumes:
+  pg_source_data:
+  pg_warehouse_data:
+  kafka_data:

@@ -1,0 +1,15 @@
+.env
+data/tpch/*
+!data/tpch/.gitkeep
+etl/src/**/*.lua
+etl/spec/**/*.lua
+etl/**/*.lua
+dbt_warehouse/target/
+dbt_warehouse/dbt_packages/
+dbt_warehouse/logs/
+dbt_warehouse/profiles.yml
+logs/
+*.log
+
+AGENTS.md
+GEMINI.md

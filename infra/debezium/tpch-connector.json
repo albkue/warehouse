@@ -1,0 +1,26 @@
+{
+  "name": "tpch-postgres-connector",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+    "tasks.max": "1",
+    "database.hostname": "postgres-source",
+    "database.port": "5432",
+    "database.user": "tpch",
+    "database.password": "tpch_pass",
+    "database.dbname": "tpch_source",
+    "topic.prefix": "tpch",
+    "table.include.list": "public.region,public.nation,public.supplier,public.customer,public.part,public.partsupp,public.orders,public.lineitem",
+    "plugin.name": "pgoutput",
+    "slot.name": "debezium_tpch_slot",
+    "publication.name": "dbz_tpch_pub",
+    "publication.autocreate.mode": "filtered",
+    "snapshot.mode": "initial",
+    "decimal.handling.mode": "string",
+    "tombstones.on.delete": "true",
+    "heartbeat.interval.ms": "10000",
+    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "key.converter.schemas.enable": "false",
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter.schemas.enable": "false"
+  }
+}

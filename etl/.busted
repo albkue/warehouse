@@ -1,0 +1,7 @@
+return {
+  _all = {
+    loaders = "moonscript",
+    pattern = "_spec",
+    ROOT = { "spec" },
+  },
+}
