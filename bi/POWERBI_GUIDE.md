@@ -56,4 +56,4 @@ Output of `SELECT * FROM bi.vw_kpi_architecture_comparison ORDER BY kpi`:
 | net_taxed_charge | 69842813.2273 | 69842813.2273 | 69842813.2273 | 0.0000 |
 | total_supply_cost | 25255293.8600 | 25255293.8600 | 25255293.8600 | 0.0000 |
 
-The views are recreated at the end of every `moon src/cli.moon build`, so refresh the Power BI dataset after each pipeline run.
+The views are recreated at the end of every `python -m warehouse_etl.cli build`, so refresh the Power BI dataset after each pipeline run.

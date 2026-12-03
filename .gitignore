@@ -1,9 +1,10 @@
 .env
 data/tpch/*
 !data/tpch/.gitkeep
-etl/src/**/*.lua
-etl/spec/**/*.lua
-etl/**/*.lua
+etl/.venv/
+etl/.pytest_cache/
+etl/**/__pycache__/
+etl/*.egg-info/
 dbt_warehouse/target/
 dbt_warehouse/dbt_packages/
 dbt_warehouse/logs/
