@@ -1,5 +1,3 @@
-import pytest
-
 from warehouse_etl.benchmark import complexity, report, runner, stats
 
 

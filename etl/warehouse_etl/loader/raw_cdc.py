@@ -35,7 +35,7 @@ CHUNK_ROWS = 2000
 
 def to_image(table: str, fields: list[str]) -> dict:
     image: dict = {}
-    for col, value in zip(TABLE_COLS[table], fields):
+    for col, value in zip(TABLE_COLS[table], fields, strict=True):
         if col in DATE_COLS:
             value = (date.fromisoformat(value) - EPOCH).days
         elif col in INT_COLS or col.endswith("key"):

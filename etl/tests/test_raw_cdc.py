@@ -4,7 +4,7 @@ import psycopg
 import pytest
 
 from warehouse_etl import config, db
-from warehouse_etl.loader import raw_cdc, tpch_loader
+from warehouse_etl.loader import raw_cdc
 
 
 def _write(path, rows):
@@ -82,7 +82,8 @@ def test_trailing_pipe_is_stripped(cfg):
 
 def test_mutations_cover_rf1_updates_rf2_and_continue_offsets(cfg):
     events = _mutations(cfg)
-    by = lambda op, topic: [e for e in events if e["op"] == op and e["kafka_topic"] == f"tpch.public.{topic}"]
+    def by(op, topic):
+        return [e for e in events if e["op"] == op and e["kafka_topic"] == f"tpch.public.{topic}"]
 
     assert len(by("c", "orders")) == 10 and len(by("c", "lineitem")) == 30
     assert [len(by("u", t)) for t in ("customer", "supplier", "part", "orders")] == [5, 3, 5, 5]
@@ -100,8 +101,8 @@ def test_new_rf1_lineitems_reference_existing_orders_and_partsupp(cfg):
     new_orders = {e["message_key"]["o_orderkey"] for e in events if e["op"] == "c" and e["kafka_topic"].endswith("orders")}
     lines = [e["payload"]["after"] for e in events if e["op"] == "c" and e["kafka_topic"].endswith("lineitem")]
 
-    assert {l["l_orderkey"] for l in lines} == new_orders
-    assert {(l["l_partkey"], l["l_suppkey"]) for l in lines} <= {(p, 1 + p % 4) for p in range(1, 7)}
+    assert {line["l_orderkey"] for line in lines} == new_orders
+    assert {(line["l_partkey"], line["l_suppkey"]) for line in lines} <= {(p, 1 + p % 4) for p in range(1, 7)}
 
 
 def test_same_seed_is_deterministic_and_other_seed_differs(cfg):

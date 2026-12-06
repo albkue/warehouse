@@ -13,6 +13,7 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=8.0"]
+lint = ["ruff>=0.6"]
 
 [project.scripts]
 warehouse-etl = "warehouse_etl.cli:main"
@@ -23,3 +24,6 @@ include = ["warehouse_etl*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B"]
