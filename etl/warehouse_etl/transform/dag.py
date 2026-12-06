@@ -1,4 +1,5 @@
 from collections.abc import Iterable
+from functools import partial
 from typing import Any
 
 from warehouse_etl import db
@@ -41,7 +42,7 @@ def topo_sort(nodes: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
 def run_dag(conn: Any, nodes: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for node in topo_sort(nodes):
-        result, duration_ms = db.measure_ms(lambda: node["run"](conn))
+        result, duration_ms = db.measure_ms(partial(node["run"], conn))
         results.append(
             {"name": node["name"], "duration_ms": duration_ms, "details": result}
         )

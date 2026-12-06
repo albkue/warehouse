@@ -1,9 +1,12 @@
+import argparse
 import sys
 from pathlib import Path
 
 from warehouse_etl import config, db
+from warehouse_etl.benchmark import report as benchmark_report
+from warehouse_etl.benchmark import runner as benchmark_runner
 from warehouse_etl.ingest import consumer
-from warehouse_etl.loader import mutator, tpch_loader
+from warehouse_etl.loader import mutator, raw_cdc, tpch_loader
 from warehouse_etl.models import data_vault, inmon, kimball, staging
 from warehouse_etl.seeds import tpch_seed
 from warehouse_etl.tests import runner as test_runner
@@ -118,6 +121,30 @@ def _cmd_reset_warehouse(cfg: dict) -> None:
     print("[reset-warehouse] recreated warehouse schemas and raw_cdc.cdc_events")
 
 
+def _cmd_load_raw_cdc(cfg: dict, args: list[str]) -> None:
+    parser = argparse.ArgumentParser(prog="warehouse-etl load-raw-cdc")
+    parser.add_argument("--phase", choices=("snapshot", "mutate", "all"), default="all")
+    parser.add_argument("--seed", type=int, default=None)
+    opts = parser.parse_args(args)
+    raw_cdc.run(cfg, opts.phase, opts.seed)
+
+
+def _cmd_benchmark(cfg: dict, args: list[str]) -> None:
+    parser = argparse.ArgumentParser(prog="warehouse-etl benchmark")
+    parser.add_argument("--confirm-reset", action="store_true", help="allow dropping warehouse and dbt_* schemas")
+    parser.add_argument("--scale", choices=("dev", "full"), default=None)
+    parser.add_argument("--warm", type=int, default=5)
+    parser.add_argument("--query-runs", type=int, default=10)
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--skip-dbt", action="store_true")
+    opts = parser.parse_args(args)
+    if opts.scale:
+        cfg["tpch"]["scale_mode"] = opts.scale
+    benchmark_runner.run(
+        cfg, opts.warm, opts.query_runs, opts.seed, opts.skip_dbt, opts.confirm_reset
+    )
+
+
 def usage() -> str:
     return """Usage: python -m warehouse_etl.cli <command>
 Commands:
@@ -128,7 +155,12 @@ Commands:
   reset-warehouse  Drop & recreate warehouse schemas cleanly
   load-tpch        [Phase 2] Load aleaugustoplus/tpch-data into Source PostgreSQL
   mutate           [Phase 2] Emit RF1/RF2/SCD2 CDC mutations on Source PostgreSQL
+  load-raw-cdc     [LITE] Write seeded synthetic CDC events into raw_cdc without Kafka
+                   (--phase snapshot|mutate|all, --seed N)
   ingest           [Phase 3] Consume Kafka CDC micro-batches into raw_cdc
+  benchmark        Run the benchmark protocol on the HOST (benchmarks/PROTOCOL.md);
+                   needs --confirm-reset; optional --scale --warm --query-runs --seed --skip-dbt
+  benchmark-report Render benchmarks/BENCHMARK_REPORT.md from the latest results JSON
   run              [Phase 3] Execute ingest -> build -> test
 """
 
@@ -152,8 +184,14 @@ def main(argv: list[str] | None = None) -> None:
         tpch_loader.run(cfg)
     elif command == "mutate":
         mutator.run(cfg)
+    elif command == "load-raw-cdc":
+        _cmd_load_raw_cdc(cfg, args[1:])
     elif command == "ingest":
         consumer.run(cfg)
+    elif command == "benchmark":
+        _cmd_benchmark(cfg, args[1:])
+    elif command == "benchmark-report":
+        benchmark_report.run(args[1] if len(args) > 1 else None)
     elif command == "run":
         consumer.run(cfg)
         _cmd_build(cfg)

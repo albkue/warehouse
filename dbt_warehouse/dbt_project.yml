@@ -1,0 +1,47 @@
+name: 'tpch_warehouse'
+version: '1.0.0'
+config-version: 2
+
+profile: 'tpch_warehouse'
+
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+snapshot-paths: ["snapshots"]
+
+clean-targets:
+  - "target"
+  - "dbt_packages"
+  - "logs"
+
+vars:
+  hash: MD5
+  hash_content_casing: UPPER
+
+models:
+  tpch_warehouse:
+    staging:
+      +schema: dbt_staging
+      +materialized: table
+    inmon:
+      edw_3nf:
+        +schema: dbt_edw_3nf
+        +materialized: table
+      marts:
+        +schema: dbt_marts_inmon
+        +materialized: table
+    kimball:
+      +schema: dbt_marts_kimball
+      +materialized: table
+    data_vault:
+      stage:
+        +schema: dbt_raw_vault
+        +materialized: view
+      raw_vault:
+        +schema: dbt_raw_vault
+        +materialized: incremental
+      business_vault:
+        +schema: dbt_business_vault
+        +materialized: view

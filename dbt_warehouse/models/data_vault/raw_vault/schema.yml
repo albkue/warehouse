@@ -1,0 +1,53 @@
+version: 2
+
+models:
+  - name: hub_region
+    columns:
+      - name: hk_region
+        tests: [not_null, unique]
+  - name: hub_nation
+    columns:
+      - name: hk_nation
+        tests: [not_null, unique]
+  - name: hub_supplier
+    columns:
+      - name: hk_supplier
+        tests: [not_null, unique]
+  - name: hub_customer
+    columns:
+      - name: hk_customer
+        tests: [not_null, unique]
+  - name: hub_part
+    columns:
+      - name: hk_part
+        tests: [not_null, unique]
+  - name: hub_orders
+    columns:
+      - name: hk_orders
+        tests: [not_null, unique]
+  - name: link_order_customer
+    columns:
+      - name: hk_order_customer
+        tests: [not_null, unique]
+      - name: hk_orders
+        tests:
+          - not_null
+          - relationships:
+              to: ref('hub_orders')
+              field: hk_orders
+      - name: hk_customer
+        tests:
+          - not_null
+          - relationships:
+              to: ref('hub_customer')
+              field: hk_customer
+  - name: link_lineitem
+    columns:
+      - name: hk_lineitem
+        tests: [not_null, unique]
+      - name: hk_orders
+        tests:
+          - not_null
+          - relationships:
+              to: ref('hub_orders')
+              field: hk_orders

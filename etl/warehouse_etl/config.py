@@ -46,13 +46,14 @@ def load() -> dict[str, Any]:
         },
         "kafka": {
             "brokers": env_str("KAFKA_BROKERS", "kafka:9092"),
-            "group_id": env_str("KAFKA_GROUP_ID", "warehouse-moonscript-sink"),
+            "group_id": env_str("KAFKA_GROUP_ID", "warehouse-python-sink"),
             "batch_size": env_int("KAFKA_BATCH_SIZE", 2000),
             "topics": TPCH_TOPICS,
         },
         "tpch": {
             "scale_mode": env_str("TPCH_SCALE_MODE", "dev"),
             "dev_orders": env_int("TPCH_DEV_ORDERS", 500),
+            "seed": env_int("RAW_CDC_SEED", 42),
             "data_dir": env_str("TPCH_DATA_DIR", "/app/data/tpch"),
             "base_url": env_str(
                 "TPCH_BASE_URL",
