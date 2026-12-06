@@ -1,0 +1,8 @@
+version: 2
+
+sources:
+  - name: raw_cdc
+    schema: raw_cdc
+    tables:
+      - name: cdc_events
+        description: "Append-only Kafka CDC landing table populated by the Python ingest consumer"

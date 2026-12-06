@@ -1,0 +1,83 @@
+version: 2
+
+models:
+  - name: edw_region
+    columns:
+      - name: r_regionkey
+        tests: [not_null, unique]
+  - name: edw_nation
+    columns:
+      - name: n_nationkey
+        tests: [not_null, unique]
+      - name: n_regionkey
+        tests:
+          - not_null
+          - relationships:
+              to: ref('edw_region')
+              field: r_regionkey
+  - name: edw_supplier
+    columns:
+      - name: s_suppkey
+        tests: [not_null, unique]
+      - name: s_nationkey
+        tests:
+          - not_null
+          - relationships:
+              to: ref('edw_nation')
+              field: n_nationkey
+  - name: edw_customer
+    columns:
+      - name: c_custkey
+        tests: [not_null, unique]
+      - name: c_nationkey
+        tests:
+          - not_null
+          - relationships:
+              to: ref('edw_nation')
+              field: n_nationkey
+  - name: edw_part
+    columns:
+      - name: p_partkey
+        tests: [not_null, unique]
+  - name: edw_partsupp
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns: [ps_partkey, ps_suppkey]
+    columns:
+      - name: ps_partkey
+        tests:
+          - not_null
+          - relationships:
+              to: ref('edw_part')
+              field: p_partkey
+      - name: ps_suppkey
+        tests:
+          - not_null
+          - relationships:
+              to: ref('edw_supplier')
+              field: s_suppkey
+  - name: edw_orders
+    columns:
+      - name: o_orderkey
+        tests: [not_null, unique]
+      - name: o_custkey
+        tests:
+          - not_null
+          - relationships:
+              to: ref('edw_customer')
+              field: c_custkey
+  - name: edw_lineitem
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns: [l_orderkey, l_linenumber]
+    columns:
+      - name: l_orderkey
+        tests:
+          - not_null
+          - relationships:
+              to: ref('edw_orders')
+              field: o_orderkey
+      - name: l_partkey
+        tests: [not_null]
+      - name: l_suppkey
+        tests: [not_null]
