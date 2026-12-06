@@ -1,10 +1,11 @@
+import argparse
 import sys
 from pathlib import Path
 
 from warehouse_etl import config, db
 from warehouse_etl.benchmark import runner as benchmark_runner
 from warehouse_etl.ingest import consumer
-from warehouse_etl.loader import mutator, tpch_loader
+from warehouse_etl.loader import mutator, raw_cdc, tpch_loader
 from warehouse_etl.models import data_vault, inmon, kimball, staging
 from warehouse_etl.seeds import tpch_seed
 from warehouse_etl.tests import runner as test_runner
@@ -119,6 +120,14 @@ def _cmd_reset_warehouse(cfg: dict) -> None:
     print("[reset-warehouse] recreated warehouse schemas and raw_cdc.cdc_events")
 
 
+def _cmd_load_raw_cdc(cfg: dict, args: list[str]) -> None:
+    parser = argparse.ArgumentParser(prog="warehouse-etl load-raw-cdc")
+    parser.add_argument("--phase", choices=("snapshot", "mutate", "all"), default="all")
+    parser.add_argument("--seed", type=int, default=None)
+    opts = parser.parse_args(args)
+    raw_cdc.run(cfg, opts.phase, opts.seed)
+
+
 def usage() -> str:
     return """Usage: python -m warehouse_etl.cli <command>
 Commands:
@@ -129,6 +138,8 @@ Commands:
   reset-warehouse  Drop & recreate warehouse schemas cleanly
   load-tpch        [Phase 2] Load aleaugustoplus/tpch-data into Source PostgreSQL
   mutate           [Phase 2] Emit RF1/RF2/SCD2 CDC mutations on Source PostgreSQL
+  load-raw-cdc     [LITE] Write seeded synthetic CDC events into raw_cdc without Kafka
+                   (--phase snapshot|mutate|all, --seed N)
   ingest           [Phase 3] Consume Kafka CDC micro-batches into raw_cdc
   benchmark        EXPLAIN-ANALYZE TPC-H queries across architectures
   run              [Phase 3] Execute ingest -> build -> test
@@ -154,6 +165,8 @@ def main(argv: list[str] | None = None) -> None:
         tpch_loader.run(cfg)
     elif command == "mutate":
         mutator.run(cfg)
+    elif command == "load-raw-cdc":
+        _cmd_load_raw_cdc(cfg, args[1:])
     elif command == "ingest":
         consumer.run(cfg)
     elif command == "benchmark":

@@ -2,6 +2,7 @@ import gzip
 import re
 import urllib.request
 from pathlib import Path
+from collections.abc import Iterator
 from typing import Callable
 
 from warehouse_etl import db
@@ -113,11 +114,16 @@ def ensure_file(cfg: dict, table: str) -> Path:
     return path
 
 
-def each_row(path: Path, ncols: int, callback: Callable[[list[str]], None]) -> None:
+def iter_rows(path: Path, ncols: int) -> Iterator[list[str]]:
     with gzip.open(path, "rt", encoding="utf-8", newline="") as stream:
         for line in stream:
             if line.strip():
-                callback(parse_row(line.rstrip("\r\n"), ncols))
+                yield parse_row(line.rstrip("\r\n"), ncols)
+
+
+def each_row(path: Path, ncols: int, callback: Callable[[list[str]], None]) -> None:
+    for fields in iter_rows(path, ncols):
+        callback(fields)
 
 
 def flush_batch(conn, table: str, rows: list[list[str]]) -> int:
@@ -193,23 +199,27 @@ def collect_dev_slice(cfg: dict) -> dict[str, set]:
     }
 
 
-def run(cfg: dict) -> int:
+def dev_filters(cfg: dict) -> dict[str, Callable[[list[str]], bool]]:
     mode = cfg["tpch"]["scale_mode"]
     if mode not in ("dev", "full"):
         raise ValueError("TPCH_SCALE_MODE must be dev or full")
-    print(f"[load-tpch] scale mode: {mode}")
+    if mode == "full":
+        return {}
+    selected = collect_dev_slice(cfg)
+    return {
+        "customer": lambda row: row[0] in selected["cust_keys"],
+        "part": lambda row: row[0] in selected["part_keys"],
+        "partsupp": lambda row: f"{row[0]}:{row[1]}" in selected["ps_pairs"],
+        "orders": lambda row: row[0] in selected["order_keys"],
+        "lineitem": lambda row: row[0] in selected["order_keys"],
+    }
+
+
+def run(cfg: dict) -> int:
+    print(f"[load-tpch] scale mode: {cfg['tpch']['scale_mode']}")
+    accept_for = dev_filters(cfg)
     conn = db.connect(cfg["source"])
     try:
-        accept_for: dict[str, Callable[[list[str]], bool]] = {}
-        if mode == "dev":
-            selected = collect_dev_slice(cfg)
-            accept_for = {
-                "customer": lambda row: row[0] in selected["cust_keys"],
-                "part": lambda row: row[0] in selected["part_keys"],
-                "partsupp": lambda row: f"{row[0]}:{row[1]}" in selected["ps_pairs"],
-                "orders": lambda row: row[0] in selected["order_keys"],
-                "lineitem": lambda row: row[0] in selected["order_keys"],
-            }
         total = sum(load_table(conn, cfg, table, accept_for.get(table)) for table in LOAD_ORDER)
     finally:
         conn.close()

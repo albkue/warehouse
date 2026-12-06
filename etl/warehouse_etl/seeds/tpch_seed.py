@@ -3,7 +3,7 @@ import json
 from warehouse_etl import db
 
 
-def _envelope(operation: str, timestamp_ms: int, table: str, before, after) -> dict:
+def envelope(operation: str, timestamp_ms: int, table: str, before, after) -> dict:
     return {
         "before": before,
         "after": after,
@@ -32,7 +32,7 @@ def build_seed_events() -> list[dict]:
         payload = (
             None
             if operation == "t"
-            else _envelope(operation, timestamp_ms, table, before, after)
+            else envelope(operation, timestamp_ms, table, before, after)
         )
         events.append(
             {

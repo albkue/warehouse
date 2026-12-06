@@ -53,6 +53,7 @@ def load() -> dict[str, Any]:
         "tpch": {
             "scale_mode": env_str("TPCH_SCALE_MODE", "dev"),
             "dev_orders": env_int("TPCH_DEV_ORDERS", 500),
+            "seed": env_int("RAW_CDC_SEED", 42),
             "data_dir": env_str("TPCH_DATA_DIR", "/app/data/tpch"),
             "base_url": env_str(
                 "TPCH_BASE_URL",

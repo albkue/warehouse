@@ -1,0 +1,78 @@
+name: warehouse-lite
+# LITE MODE: warehouse Postgres + ETL + dbt only. No Kafka, Connect, Debezium or source Postgres.
+# Use standalone:  docker compose -f docker-compose.lite.yml up -d --build
+# Shares host port 15433 with the full stack; do not run both at once.
+services:
+  postgres-warehouse:
+    image: postgres:16-alpine
+    container_name: warehouse-lite-postgres-dw
+    mem_limit: 6g
+    cpus: 4
+    shm_size: 1g
+    environment:
+      POSTGRES_DB: ${WAREHOUSE_DB_NAME:-warehouse}
+      POSTGRES_USER: ${WAREHOUSE_DB_USER:-warehouse}
+      POSTGRES_PASSWORD: ${WAREHOUSE_DB_PASSWORD:-warehouse_pass}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=1536MB
+      - -c
+      - work_mem=64MB
+      - -c
+      - maintenance_work_mem=256MB
+      - -c
+      - effective_cache_size=4GB
+      - -c
+      - max_parallel_workers_per_gather=2
+    ports:
+      - "${WAREHOUSE_PG_PORT:-15433}:5432"
+    volumes:
+      - pg_warehouse_lite_data:/var/lib/postgresql/data
+      - ./infra/postgres-warehouse:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${WAREHOUSE_DB_USER:-warehouse} -d ${WAREHOUSE_DB_NAME:-warehouse}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  etl:
+    build:
+      context: ./etl
+      dockerfile: Dockerfile
+    container_name: warehouse-lite-python-etl
+    mem_limit: 1g
+    cpus: 2
+    env_file:
+      - .env
+    working_dir: /app/etl
+    depends_on:
+      postgres-warehouse:
+        condition: service_healthy
+    volumes:
+      - ./etl:/app/etl
+      - ./data:/app/data
+      - ./benchmarks:/app/benchmarks
+      - ./bi:/app/bi
+      - ./infra:/app/infra
+    command: ["tail", "-f", "/dev/null"]
+
+  dbt:
+    build:
+      context: ./dbt_warehouse
+      dockerfile: Dockerfile
+    container_name: warehouse-lite-dbt
+    mem_limit: 1536m
+    cpus: 2
+    env_file:
+      - .env
+    working_dir: /app/dbt_warehouse
+    depends_on:
+      postgres-warehouse:
+        condition: service_healthy
+    volumes:
+      - ./dbt_warehouse:/app/dbt_warehouse
+    command: ["tail", "-f", "/dev/null"]
+
+volumes:
+  pg_warehouse_lite_data:
