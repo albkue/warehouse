@@ -205,6 +205,21 @@ BV_VIEWS_SQL = """
 """
 
 PIT_CUSTOMER_SQL = """
+          WITH latest_customer AS (
+            SELECT DISTINCT ON (hk_customer) *
+            FROM raw_vault.sat_customer
+            ORDER BY hk_customer, load_datetime DESC
+          ),
+          latest_nation AS (
+            SELECT DISTINCT ON (hk_nation) *
+            FROM raw_vault.sat_nation
+            ORDER BY hk_nation, load_datetime DESC
+          ),
+          latest_region AS (
+            SELECT DISTINCT ON (hk_region) *
+            FROM raw_vault.sat_region
+            ORDER BY hk_region, load_datetime DESC
+          )
           SELECT
             hc.hk_customer,
             hc.c_custkey,
@@ -217,29 +232,24 @@ PIT_CUSTOMER_SQL = """
             sn.n_name AS nation_name,
             sr.r_name AS region_name
           FROM raw_vault.hub_customer hc
-          JOIN LATERAL (
-            SELECT * FROM raw_vault.sat_customer sc0
-            WHERE sc0.hk_customer = hc.hk_customer
-            ORDER BY sc0.load_datetime DESC
-            LIMIT 1
-          ) sc ON TRUE
+          JOIN latest_customer sc ON sc.hk_customer = hc.hk_customer
           JOIN raw_vault.link_customer_nation lcn ON lcn.hk_customer = hc.hk_customer
-          JOIN LATERAL (
-            SELECT * FROM raw_vault.sat_nation sn0
-            WHERE sn0.hk_nation = lcn.hk_nation
-            ORDER BY sn0.load_datetime DESC
-            LIMIT 1
-          ) sn ON TRUE
+          JOIN latest_nation sn ON sn.hk_nation = lcn.hk_nation
           JOIN raw_vault.link_nation_region lnr ON lnr.hk_nation = lcn.hk_nation
-          JOIN LATERAL (
-            SELECT * FROM raw_vault.sat_region sr0
-            WHERE sr0.hk_region = lnr.hk_region
-            ORDER BY sr0.load_datetime DESC
-            LIMIT 1
-          ) sr ON TRUE
+          JOIN latest_region sr ON sr.hk_region = lnr.hk_region
         """
 
 BRIDGE_ORDER_LINEITEM_SQL = """
+          WITH latest_orders AS (
+            SELECT DISTINCT ON (hk_orders) *
+            FROM raw_vault.sat_orders
+            ORDER BY hk_orders, load_datetime DESC
+          ),
+          latest_lineitem AS (
+            SELECT DISTINCT ON (hk_lineitem) *
+            FROM raw_vault.sat_lineitem
+            ORDER BY hk_lineitem, load_datetime DESC
+          )
           SELECT
             ll.hk_lineitem,
             ll.hk_orders,
@@ -254,18 +264,8 @@ BRIDGE_ORDER_LINEITEM_SQL = """
           FROM raw_vault.link_lineitem ll
           JOIN raw_vault.hub_orders ho ON ho.hk_orders = ll.hk_orders
           JOIN raw_vault.link_order_customer loc ON loc.hk_orders = ll.hk_orders
-          JOIN LATERAL (
-            SELECT * FROM raw_vault.sat_orders so0
-            WHERE so0.hk_orders = ll.hk_orders
-            ORDER BY so0.load_datetime DESC
-            LIMIT 1
-          ) so ON TRUE
-          JOIN LATERAL (
-            SELECT * FROM raw_vault.sat_lineitem sl0
-            WHERE sl0.hk_lineitem = ll.hk_lineitem
-            ORDER BY sl0.load_datetime DESC
-            LIMIT 1
-          ) sl ON TRUE
+          JOIN latest_orders so ON so.hk_orders = ll.hk_orders
+          JOIN latest_lineitem sl ON sl.hk_lineitem = ll.hk_lineitem
           WHERE NOT so.is_deleted AND NOT sl.is_deleted
         """
 

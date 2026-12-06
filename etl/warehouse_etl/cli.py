@@ -2,6 +2,7 @@ import sys
 from pathlib import Path
 
 from warehouse_etl import config, db
+from warehouse_etl.benchmark import runner as benchmark_runner
 from warehouse_etl.ingest import consumer
 from warehouse_etl.loader import mutator, tpch_loader
 from warehouse_etl.models import data_vault, inmon, kimball, staging
@@ -129,6 +130,7 @@ Commands:
   load-tpch        [Phase 2] Load aleaugustoplus/tpch-data into Source PostgreSQL
   mutate           [Phase 2] Emit RF1/RF2/SCD2 CDC mutations on Source PostgreSQL
   ingest           [Phase 3] Consume Kafka CDC micro-batches into raw_cdc
+  benchmark        EXPLAIN-ANALYZE TPC-H queries across architectures
   run              [Phase 3] Execute ingest -> build -> test
 """
 
@@ -154,6 +156,8 @@ def main(argv: list[str] | None = None) -> None:
         mutator.run(cfg)
     elif command == "ingest":
         consumer.run(cfg)
+    elif command == "benchmark":
+        benchmark_runner.run(cfg)
     elif command == "run":
         consumer.run(cfg)
         _cmd_build(cfg)
