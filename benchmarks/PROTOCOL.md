@@ -43,7 +43,7 @@ Engines run **one at a time**, never concurrently, against the same Postgres. Th
 - `TPCH_SCALE_MODE=dev` (500 orders, `TPCH_DEV_ORDERS=500`): development and CI. Never quote as a benchmark headline.
 - `TPCH_SCALE_MODE=full` (TPC-H SF1 files in `data/tpch/`): headline numbers. Every result states its scale mode.
 - Input is fixed by the seeded loader: `warehouse-etl load-raw-cdc --phase snapshot` (deterministic from the files) and `--phase mutate --seed 42` (default seed). Same files + same seed = identical `raw_cdc` rows.
-- The result stores: scale mode, seed, `count(*)` of `raw_cdc.cdc_events`, and an md5 over its ordered `(kafka_topic, kafka_offset, op, ts_ms, payload)`. Two results are comparable only if these match.
+- The result stores: scale mode, seed, `count(*)` of `raw_cdc.cdc_events`, and an order-independent checksum (`sum(hashtextextended(topic|offset|op|ts_ms|payload, 0))`) over its rows. Two results are comparable only if these match.
 - The real Kafka path is not used for benchmarks.
 
 ## 4. Run structure
@@ -55,16 +55,15 @@ Terms:
 
 | Measurement | Samples | Procedure per sample |
 |---|---|---|
-| Full-load build time (per architecture, per engine) | 1 cold + at least 5 warm | Reset, `load-raw-cdc --phase snapshot`, timed build |
-| Incremental build time | 1 cold + at least 5 warm | Reset, snapshot, build (untimed), `load-raw-cdc --phase mutate`, timed build |
-| Idempotent rebuild | at least 5 warm | timed `build` on unchanged input after a full build |
-| Query latency Q1/Q3/Q5/Q6/Q10 (per architecture) | 1 cold + at least 5 warm (10 recommended) | On a built warehouse; cold = first execution after a Postgres restart; `EXPLAIN (ANALYZE, BUFFERS)` execution time |
-| Storage, row counts, LOC, model counts | 1 (deterministic) | After the last full build |
+| Full-load, incremental and idempotent-rebuild build time (per architecture, per engine) | 1 cold + at least 5 warm | Reset, `load-raw-cdc --phase snapshot`, timed full build, `load-raw-cdc --phase mutate`, timed incremental build, timed rebuild on unchanged input |
+| Query latency Q1/Q3/Q5/Q6/Q10 (per architecture) | 1 cold + at least 5 warm (10 recommended) | On the warehouse left by the engine's last build sample; cold = first execution after a Postgres restart; `EXPLAIN (ANALYZE, BUFFERS)` execution time |
+| Storage, row counts, update/delete state, LOC, model counts | 1 (deterministic) | After the engine's last sample (row counts of the update/delete metrics are read before and after the mutate step) |
 
 Notes:
-- Incremental samples need a Reset each: a second mutate with a different seed reuses the same synthetic offsets and would be skipped by `ON CONFLICT DO NOTHING`.
+- Each sample needs its own Reset because the mutate step applies once: a second mutate with a different seed reuses the same synthetic offsets and would be skipped by `ON CONFLICT DO NOTHING`.
 - Between engines (Python then dbt) repeat the same Reset + snapshot, so both start from the identical `raw_cdc`.
 - Per-architecture build time is read from per-node DAG timings; the total DAG time is reported separately.
+- The Python timed step is the SQL DAG (`dag.run_dag`); the dbt timed step is `dbt build --exclude resource_type:test` (models and snapshots, no tests). dbt per-model times come from `run_results.json`, grouped by model path. Tests run once, as a gate.
 
 ## 5. Gates before any timing
 

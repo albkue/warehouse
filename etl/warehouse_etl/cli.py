@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 from warehouse_etl import config, db
+from warehouse_etl.benchmark import report as benchmark_report
 from warehouse_etl.benchmark import runner as benchmark_runner
 from warehouse_etl.ingest import consumer
 from warehouse_etl.loader import mutator, raw_cdc, tpch_loader
@@ -128,6 +129,22 @@ def _cmd_load_raw_cdc(cfg: dict, args: list[str]) -> None:
     raw_cdc.run(cfg, opts.phase, opts.seed)
 
 
+def _cmd_benchmark(cfg: dict, args: list[str]) -> None:
+    parser = argparse.ArgumentParser(prog="warehouse-etl benchmark")
+    parser.add_argument("--confirm-reset", action="store_true", help="allow dropping warehouse and dbt_* schemas")
+    parser.add_argument("--scale", choices=("dev", "full"), default=None)
+    parser.add_argument("--warm", type=int, default=5)
+    parser.add_argument("--query-runs", type=int, default=10)
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--skip-dbt", action="store_true")
+    opts = parser.parse_args(args)
+    if opts.scale:
+        cfg["tpch"]["scale_mode"] = opts.scale
+    benchmark_runner.run(
+        cfg, opts.warm, opts.query_runs, opts.seed, opts.skip_dbt, opts.confirm_reset
+    )
+
+
 def usage() -> str:
     return """Usage: python -m warehouse_etl.cli <command>
 Commands:
@@ -141,7 +158,9 @@ Commands:
   load-raw-cdc     [LITE] Write seeded synthetic CDC events into raw_cdc without Kafka
                    (--phase snapshot|mutate|all, --seed N)
   ingest           [Phase 3] Consume Kafka CDC micro-batches into raw_cdc
-  benchmark        EXPLAIN-ANALYZE TPC-H queries across architectures
+  benchmark        Run the benchmark protocol on the HOST (benchmarks/PROTOCOL.md);
+                   needs --confirm-reset; optional --scale --warm --query-runs --seed --skip-dbt
+  benchmark-report Render benchmarks/BENCHMARK_REPORT.md from the latest results JSON
   run              [Phase 3] Execute ingest -> build -> test
 """
 
@@ -170,7 +189,9 @@ def main(argv: list[str] | None = None) -> None:
     elif command == "ingest":
         consumer.run(cfg)
     elif command == "benchmark":
-        benchmark_runner.run(cfg)
+        _cmd_benchmark(cfg, args[1:])
+    elif command == "benchmark-report":
+        benchmark_report.run(args[1] if len(args) > 1 else None)
     elif command == "run":
         consumer.run(cfg)
         _cmd_build(cfg)

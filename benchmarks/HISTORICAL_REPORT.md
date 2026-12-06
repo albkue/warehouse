@@ -1,3 +1,5 @@
+> **HISTORICAL — INVALID.** These numbers (dbt 56.3 s vs MoonScript 276.6 s) came from the retired MoonScript engine and a different method. They are kept for the record only. See `BENCHMARK_REPORT.md` (generated) and `PROTOCOL.md`.
+
 # Benchmark Report — Open-Source Multi-Architecture Data Warehouse (TPC-H)
 
 **Generated:** 2026-12-01 (`benchmarks/benchmark_results.json`)  

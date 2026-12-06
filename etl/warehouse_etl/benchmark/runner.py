@@ -1,397 +1,431 @@
-"""EXPLAIN (ANALYZE) latencies for TPC-H Q1/Q3/Q5/Q6/Q10 across Inmon, Kimball and
-Data Vault 2.0 (plain and dbt_* tracks), plus per-schema storage footprint."""
+"""Benchmark harness (see benchmarks/PROTOCOL.md). Runs on the HOST: it restarts the
+Postgres container and drives dbt in its container through the docker CLI."""
 import json
+import platform
+import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
-from statistics import median
 
 from warehouse_etl import db
+from warehouse_etl.benchmark import complexity, stats
+from warehouse_etl.benchmark.queries import build_queries
+from warehouse_etl.loader import raw_cdc
+from warehouse_etl.tests import runner as test_runner
+from warehouse_etl.transform import dag
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
+COMPOSE = ["docker", "compose", "-f", str(PROJECT_ROOT / "docker-compose.lite.yml")]
+PG_CONTAINER = "warehouse-lite-postgres-dw"
+CONTAINERS = (PG_CONTAINER, "warehouse-lite-python-etl", "warehouse-lite-dbt")
 ARCHITECTURES = ("inmon", "kimball", "data_vault")
+PYTHON_SCHEMAS = {
+    "staging": "staging",
+    "edw_3nf": "inmon",
+    "marts_inmon": "inmon",
+    "marts_kimball": "kimball",
+    "raw_vault": "data_vault",
+    "business_vault": "data_vault",
+}
+DBT_SCHEMAS = {f"dbt_{name}": arch for name, arch in PYTHON_SCHEMAS.items()}
+TRACKS = {
+    "python": {"schemas": PYTHON_SCHEMAS, "edw": "edw_3nf", "kim": "marts_kimball", "bv": "business_vault"},
+    "dbt": {"schemas": DBT_SCHEMAS, "edw": "dbt_edw_3nf", "kim": "dbt_marts_kimball", "bv": "dbt_business_vault"},
+}
+DBT_RUN = ["dbt", "build", "--exclude", "resource_type:test"]
+DBT_ARCH_DIRS = {"staging": "staging", "inmon": "inmon", "kimball": "kimball", "data_vault": "data_vault"}
 
 
-def build_queries(edw: str, kim: str, bv: str) -> list[dict]:
-    return [
-    {
-        "id": "Q1",
-        "name": "Pricing Summary Report",
-        "sqls": {
-            "inmon": f"""
-  SELECT
-    l_returnflag,
-    l_linestatus,
-    SUM(l_quantity) AS sum_qty,
-    SUM(l_extendedprice) AS sum_base_price,
-    SUM(l_extendedprice * (1 - l_discount)) AS sum_disc_price,
-    SUM(l_extendedprice * (1 - l_discount) * (1 + l_tax)) AS sum_charge,
-    AVG(l_quantity) AS avg_qty,
-    AVG(l_extendedprice) AS avg_price,
-    AVG(l_discount) AS avg_disc,
-    COUNT(*) AS count_order
-  FROM {edw}.lineitem
-  WHERE NOT is_deleted
-    AND l_shipdate <= DATE '1998-09-02'
-  GROUP BY l_returnflag, l_linestatus
-  ORDER BY l_returnflag, l_linestatus
+# ---------- helpers ----------
 
-""",
-            "kimball": f"""
-  SELECT
-    l_returnflag,
-    l_linestatus,
-    SUM(l_quantity) AS sum_qty,
-    SUM(l_extendedprice) AS sum_base_price,
-    SUM(discounted_revenue) AS sum_disc_price,
-    SUM(net_taxed_charge) AS sum_charge,
-    AVG(l_quantity) AS avg_qty,
-    AVG(l_extendedprice) AS avg_price,
-    AVG(l_discount) AS avg_disc,
-    COUNT(*) AS count_order
-  FROM {kim}.fact_lineitem
-  WHERE l_shipdate <= DATE '1998-09-02'
-  GROUP BY l_returnflag, l_linestatus
-  ORDER BY l_returnflag, l_linestatus
-
-""",
-            "data_vault": f"""
-  SELECT
-    l_returnflag,
-    l_linestatus,
-    SUM(l_quantity) AS sum_qty,
-    SUM(l_extendedprice) AS sum_base_price,
-    SUM(l_extendedprice * (1 - l_discount)) AS sum_disc_price,
-    SUM(l_extendedprice * (1 - l_discount) * (1 + l_tax)) AS sum_charge,
-    AVG(l_quantity) AS avg_qty,
-    AVG(l_extendedprice) AS avg_price,
-    AVG(l_discount) AS avg_disc,
-    COUNT(*) AS count_order
-  FROM {bv}.vw_lineitem
-  WHERE l_shipdate <= DATE '1998-09-02'
-  GROUP BY l_returnflag, l_linestatus
-  ORDER BY l_returnflag, l_linestatus
-
-""",
-        },
-    },
-    {
-        "id": "Q3",
-        "name": "Shipping Priority",
-        "sqls": {
-            "inmon": f"""
-  SELECT
-    l.l_orderkey,
-    SUM(l.l_extendedprice * (1 - l.l_discount)) AS revenue,
-    o.o_orderdate,
-    o.o_shippriority
-  FROM {edw}.customer c
-  JOIN {edw}.orders o   ON c.c_custkey = o.o_custkey AND NOT o.is_deleted
-  JOIN {edw}.lineitem l ON l.l_orderkey = o.o_orderkey AND NOT l.is_deleted
-  WHERE NOT c.is_deleted
-    AND c.c_mktsegment = 'BUILDING'
-    AND o.o_orderdate < DATE '1995-03-15'
-    AND l.l_shipdate > DATE '1995-03-15'
-  GROUP BY l.l_orderkey, o.o_orderdate, o.o_shippriority
-  ORDER BY revenue DESC, o.o_orderdate ASC
-  LIMIT 10
-
-""",
-            "kimball": f"""
-  SELECT
-    f.l_orderkey,
-    SUM(f.discounted_revenue) AS revenue,
-    f.o_orderdate,
-    f.o_shippriority
-  FROM {kim}.fact_lineitem f
-  JOIN {kim}.dim_customer c ON c.customer_sk = f.customer_sk
-  WHERE c.c_mktsegment = 'BUILDING'
-    AND f.o_orderdate < DATE '1995-03-15'
-    AND f.l_shipdate > DATE '1995-03-15'
-  GROUP BY f.l_orderkey, f.o_orderdate, f.o_shippriority
-  ORDER BY revenue DESC, f.o_orderdate ASC
-  LIMIT 10
-
-""",
-            "data_vault": f"""
-  SELECT
-    li.l_orderkey,
-    SUM(li.l_extendedprice * (1 - li.l_discount)) AS revenue,
-    o.o_orderdate,
-    o.o_shippriority
-  FROM {bv}.vw_customer c
-  JOIN {bv}.vw_orders o    ON c.c_custkey = o.o_custkey
-  JOIN {bv}.vw_lineitem li ON li.l_orderkey = o.o_orderkey
-  WHERE c.c_mktsegment = 'BUILDING'
-    AND o.o_orderdate < DATE '1995-03-15'
-    AND li.l_shipdate > DATE '1995-03-15'
-  GROUP BY li.l_orderkey, o.o_orderdate, o.o_shippriority
-  ORDER BY revenue DESC, o.o_orderdate ASC
-  LIMIT 10
-
-""",
-        },
-    },
-    {
-        "id": "Q5",
-        "name": "Local Supplier Volume",
-        "sqls": {
-            "inmon": f"""
-  SELECT
-    n.n_name,
-    SUM(l.l_extendedprice * (1 - l.l_discount)) AS revenue
-  FROM {edw}.customer c
-  JOIN {edw}.orders o   ON c.c_custkey = o.o_custkey AND NOT o.is_deleted
-  JOIN {edw}.lineitem l ON l.l_orderkey = o.o_orderkey AND NOT l.is_deleted
-  JOIN {edw}.supplier s ON l.l_suppkey = s.s_suppkey AND NOT s.is_deleted
-  JOIN {edw}.nation n   ON s.s_nationkey = n.n_nationkey AND NOT n.is_deleted
-  JOIN {edw}.region r   ON n.n_regionkey = r.r_regionkey AND NOT r.is_deleted
-  WHERE NOT c.is_deleted
-    AND c.c_nationkey = s.s_nationkey
-    AND r.r_name = 'ASIA'
-    AND o.o_orderdate >= DATE '1994-01-01'
-    AND o.o_orderdate < DATE '1995-01-01'
-  GROUP BY n.n_name
-  ORDER BY revenue DESC
-
-""",
-            "kimball": f"""
-  SELECT
-    s.n_name,
-    SUM(f.discounted_revenue) AS revenue
-  FROM {kim}.fact_lineitem f
-  JOIN {kim}.dim_customer c ON c.customer_sk = f.customer_sk
-  JOIN {kim}.dim_supplier s ON s.supplier_sk = f.supplier_sk
-  WHERE c.n_nationkey = s.n_nationkey
-    AND s.r_name = 'ASIA'
-    AND f.o_orderdate >= DATE '1994-01-01'
-    AND f.o_orderdate < DATE '1995-01-01'
-  GROUP BY s.n_name
-  ORDER BY revenue DESC
-
-""",
-            "data_vault": f"""
-  SELECT
-    customer_nation AS n_name,
-    SUM(discounted_revenue) AS revenue
-  FROM {bv}.vw_sales_analytics
-  WHERE customer_nation = supplier_nation
-    AND supplier_region = 'ASIA'
-    AND o_orderdate >= DATE '1994-01-01'
-    AND o_orderdate < DATE '1995-01-01'
-  GROUP BY customer_nation
-  ORDER BY revenue DESC
-
-""",
-        },
-    },
-    {
-        "id": "Q6",
-        "name": "Forecasting Revenue Change",
-        "sqls": {
-            "inmon": f"""
-  SELECT
-    COALESCE(SUM(l_extendedprice * l_discount), 0) AS revenue
-  FROM {edw}.lineitem
-  WHERE NOT is_deleted
-    AND l_shipdate >= DATE '1994-01-01'
-    AND l_shipdate < DATE '1995-01-01'
-    AND l_discount BETWEEN 0.05 AND 0.07
-    AND l_quantity < 24
-
-""",
-            "kimball": f"""
-  SELECT
-    COALESCE(SUM(l_extendedprice * l_discount), 0) AS revenue
-  FROM {kim}.fact_lineitem
-  WHERE l_shipdate >= DATE '1994-01-01'
-    AND l_shipdate < DATE '1995-01-01'
-    AND l_discount BETWEEN 0.05 AND 0.07
-    AND l_quantity < 24
-
-""",
-            "data_vault": f"""
-  SELECT
-    COALESCE(SUM(l_extendedprice * l_discount), 0) AS revenue
-  FROM {bv}.vw_lineitem
-  WHERE l_shipdate >= DATE '1994-01-01'
-    AND l_shipdate < DATE '1995-01-01'
-    AND l_discount BETWEEN 0.05 AND 0.07
-    AND l_quantity < 24
-
-""",
-        },
-    },
-    {
-        "id": "Q10",
-        "name": "Returned Item Reporting",
-        "sqls": {
-            "inmon": f"""
-  SELECT
-    c.c_custkey,
-    c.c_name,
-    SUM(l.l_extendedprice * (1 - l.l_discount)) AS revenue,
-    c.c_acctbal,
-    n.n_name,
-    c.c_address,
-    c.c_phone,
-    c.c_comment
-  FROM {edw}.customer c
-  JOIN {edw}.orders o   ON c.c_custkey = o.o_custkey AND NOT o.is_deleted
-  JOIN {edw}.lineitem l ON l.l_orderkey = o.o_orderkey AND NOT l.is_deleted
-  JOIN {edw}.nation n   ON c.c_nationkey = n.n_nationkey AND NOT n.is_deleted
-  WHERE NOT c.is_deleted
-    AND o.o_orderdate >= DATE '1993-10-01'
-    AND o.o_orderdate < DATE '1994-01-01'
-    AND l.l_returnflag = 'R'
-  GROUP BY c.c_custkey, c.c_name, c.c_acctbal, c.c_phone, n.n_name, c.c_address, c.c_comment
-  ORDER BY revenue DESC
-  LIMIT 20
-
-""",
-            "kimball": f"""
-  SELECT
-    c.c_custkey,
-    c.c_name,
-    SUM(f.discounted_revenue) AS revenue,
-    c.c_acctbal,
-    c.n_name,
-    c.c_address,
-    c.c_phone,
-    c.c_comment
-  FROM {kim}.fact_lineitem f
-  JOIN {kim}.dim_customer c ON c.customer_sk = f.customer_sk
-  WHERE f.o_orderdate >= DATE '1993-10-01'
-    AND f.o_orderdate < DATE '1994-01-01'
-    AND f.l_returnflag = 'R'
-  GROUP BY c.c_custkey, c.c_name, c.c_acctbal, c.c_phone, c.n_name, c.c_address, c.c_comment
-  ORDER BY revenue DESC
-  LIMIT 20
-
-""",
-            "data_vault": f"""
-  SELECT
-    c.c_custkey,
-    c.c_name,
-    SUM(li.l_extendedprice * (1 - li.l_discount)) AS revenue,
-    c.c_acctbal,
-    n.n_name,
-    c.c_address,
-    c.c_phone,
-    c.c_comment
-  FROM {bv}.vw_customer c
-  JOIN {bv}.vw_orders o    ON c.c_custkey = o.o_custkey
-  JOIN {bv}.vw_lineitem li ON li.l_orderkey = o.o_orderkey
-  JOIN {bv}.vw_nation n    ON c.c_nationkey = n.n_nationkey
-  WHERE o.o_orderdate >= DATE '1993-10-01'
-    AND o.o_orderdate < DATE '1994-01-01'
-    AND li.l_returnflag = 'R'
-  GROUP BY c.c_custkey, c.c_name, c.c_acctbal, c.c_phone, n.n_name, c.c_address, c.c_comment
-  ORDER BY revenue DESC
-  LIMIT 20
-
-""",
-        },
-    },
-    ]
+def sh(args: list[str], cwd: Path = PROJECT_ROOT) -> str:
+    done = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise RuntimeError(f"command failed ({done.returncode}): {' '.join(args)}\n{done.stdout[-1500:]}\n{done.stderr[-1500:]}")
+    return done.stdout
 
 
-def explain_one(conn, sql: str) -> dict:
-    # 1 warmup + 3 measured runs
-    explain = f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql}"
-    db.query(conn, explain)
-    exec_times, plan_times, hits, reads = [], [], [], []
-    for _ in range(3):
-        doc = db.query(conn, explain)[0]["QUERY PLAN"][0]
-        plan = doc["Plan"]
-        exec_times.append(float(doc.get("Execution Time") or 0))
-        plan_times.append(float(doc.get("Planning Time") or 0))
-        hits.append(float(plan.get("Shared Hit Blocks") or 0))
-        reads.append(float(plan.get("Shared Read Blocks") or 0))
-    return {
-        "median_exec_ms": median(exec_times),
-        "median_plan_ms": median(plan_times),
-        "median_shared_hit": median(hits),
-        "median_shared_read": median(reads),
-        "exec_runs_ms": exec_times,
-        "row_count": len(db.query(conn, sql)),
-    }
+def restart_postgres(cfg: dict) -> None:
+    sh(["docker", "restart", PG_CONTAINER])
+    for _ in range(90):
+        try:
+            db.connect(cfg["warehouse"]).close()
+            return
+        except RuntimeError:
+            time.sleep(1)
+    raise RuntimeError("Postgres did not come back after restart")
 
 
-def schema_exists(conn, schema: str) -> bool:
-    return bool(db.query(
-        conn,
-        "SELECT 1 FROM information_schema.schemata WHERE schema_name = %s",
-        (schema,),
-    ))
+def arch_of_python_node(name: str) -> str:
+    return {"staging": "staging", "inmon": "inmon", "kimball": "kimball", "dv": "data_vault"}[name.split(".")[0]]
 
 
-STORAGE_SQL = """
-    SELECT
-      n.nspname AS schema_name,
-      COUNT(*) FILTER (WHERE c.relkind IN ('r', 'p')) AS table_count,
-      COUNT(*) FILTER (WHERE c.relkind = 'v') AS view_count,
-      COALESCE(SUM(pg_total_relation_size(c.oid)) FILTER (WHERE c.relkind IN ('r', 'p')), 0)::BIGINT AS total_bytes,
-      pg_size_pretty(COALESCE(SUM(pg_total_relation_size(c.oid)) FILTER (WHERE c.relkind IN ('r', 'p')), 0)::BIGINT) AS total_pretty
-    FROM pg_class c
-    JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname IN (
-      'raw_cdc',
-      'staging', 'edw_3nf', 'marts_inmon', 'marts_kimball', 'raw_vault', 'business_vault',
-      'dbt_staging', 'dbt_edw_3nf', 'dbt_marts_inmon', 'dbt_marts_kimball', 'dbt_raw_vault', 'dbt_business_vault'
-    )
-    GROUP BY n.nspname
-    ORDER BY n.nspname
-"""
+def arch_of_dbt_path(original_file_path: str) -> str:
+    parts = Path(original_file_path).parts
+    if parts[0] == "snapshots":
+        return "kimball"
+    return DBT_ARCH_DIRS[parts[1]]
 
 
-def run(cfg: dict) -> dict:
+def reset(cfg: dict) -> None:
+    from warehouse_etl import cli
+
+    cli._cmd_reset_warehouse(cfg)
     conn = db.connect(cfg["warehouse"])
     try:
-        tracks = [{"name": "python", "edw": "edw_3nf", "kim": "marts_kimball", "bv": "business_vault"}]
-        if all(schema_exists(conn, s) for s in ("dbt_edw_3nf", "dbt_marts_kimball", "dbt_business_vault")):
-            tracks.append({"name": "dbt", "edw": "dbt_edw_3nf", "kim": "dbt_marts_kimball", "bv": "dbt_business_vault"})
-
-        query_results = {}
-        for track in tracks:
-            print(f"\n=== Benchmarking track: {track['name']} ===")
-            track_res = []
-            for q in build_queries(track["edw"], track["kim"], track["bv"]):
-                archs = {a: explain_one(conn, q["sqls"][a]) for a in ARCHITECTURES}
-                print(
-                    f"  {q['id']:<3} ({q['name']:<25}) | "
-                    f"inmon={archs['inmon']['median_exec_ms']:7.2f} ms | "
-                    f"kimball={archs['kimball']['median_exec_ms']:7.2f} ms | "
-                    f"dv={archs['data_vault']['median_exec_ms']:7.2f} ms | "
-                    f"rows={archs['inmon']['row_count']}/{archs['kimball']['row_count']}/{archs['data_vault']['row_count']}"
-                )
-                track_res.append({"id": q["id"], "name": q["name"], "architectures": archs})
-            query_results[track["name"]] = track_res
-
-        storage = db.query(conn, STORAGE_SQL)
-        print("\n=== Schema Storage Footprint ===")
-        for s in storage:
-            print(
-                f"  {s['schema_name']:<20} | tables={s['table_count']:<3} "
-                f"views={s['view_count']:<3} size={s['total_pretty']} ({s['total_bytes']} bytes)"
-            )
-        cdc_stats = db.query(
-            conn,
-            "SELECT COALESCE(op, 'unknown') AS op, COUNT(*)::BIGINT AS cnt "
-            "FROM raw_cdc.cdc_events GROUP BY 1 ORDER BY 1",
-        )
+        for schema in DBT_SCHEMAS:
+            db.query(conn, f"DROP SCHEMA IF EXISTS {db.quote_ident(schema)} CASCADE;")
     finally:
         conn.close()
 
-    report = {
-        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "scale_mode": cfg["tpch"]["scale_mode"],
-        "cdc_events": list(cdc_stats),
-        "storage": list(storage),
-        "queries": query_results,
+
+def python_build(cfg: dict) -> dict:
+    from warehouse_etl import cli
+
+    conn = db.connect(cfg["warehouse"])
+    try:
+        results = dag.run_dag(conn, cli._build_all_nodes())
+    finally:
+        conn.close()
+    return stats.sum_by_arch([(arch_of_python_node(r["name"]), r["duration_ms"]) for r in results])
+
+
+def dbt_build() -> dict:
+    sh(COMPOSE + ["exec", "-T", "dbt"] + DBT_RUN)
+    target = PROJECT_ROOT / "dbt_warehouse" / "target"
+    nodes = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["nodes"]
+    runs = json.loads((target / "run_results.json").read_text(encoding="utf-8"))["results"]
+    items = [
+        (arch_of_dbt_path(nodes[r["unique_id"]]["original_file_path"]), r["execution_time"] * 1000.0)
+        for r in runs
+    ]
+    return stats.sum_by_arch(items)
+
+
+def build(engine: str, cfg: dict) -> dict:
+    return python_build(cfg) if engine == "python" else dbt_build()
+
+
+def table_counts(conn, schemas) -> dict[str, int]:
+    rows = db.query(
+        conn,
+        """
+        SELECT n.nspname || '.' || c.relname AS name,
+               (xpath('/row/c/text()', query_to_xml(
+                  format('select count(*) as c from %%I.%%I', n.nspname, c.relname), false, true, '')))[1]::text::bigint AS rows
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = ANY(%s) AND c.relkind IN ('r', 'p')
+        ORDER BY 1
+        """,
+        (list(schemas),),
+    )
+    return {r["name"]: r["rows"] for r in rows}
+
+
+def fingerprint(cfg: dict) -> dict:
+    conn = db.connect(cfg["warehouse"])
+    try:
+        row = db.query(
+            conn,
+            """
+            SELECT COUNT(*)::BIGINT AS rows,
+                   COALESCE(SUM(hashtextextended(
+                     kafka_topic || '|' || kafka_offset || '|' || COALESCE(op, '') || '|' ||
+                     COALESCE(ts_ms::TEXT, '') || '|' || COALESCE(payload::TEXT, ''), 0)::NUMERIC), 0)::TEXT AS checksum
+            FROM raw_cdc.cdc_events
+            """,
+        )[0]
+    finally:
+        conn.close()
+    return {"rows": row["rows"], "checksum": row["checksum"]}
+
+
+# ---------- gates ----------
+
+def gate_engine(engine: str, cfg: dict) -> dict:
+    schemas = TRACKS[engine]["schemas"]
+    conn = db.connect(cfg["warehouse"])
+    try:
+        build(engine, cfg)
+        first = table_counts(conn, schemas)
+        build(engine, cfg)
+        second = table_counts(conn, schemas)
+        parity = test_runner.run(conn) if engine == "python" else None
+    finally:
+        conn.close()
+    if engine == "dbt":
+        sh(COMPOSE + ["exec", "-T", "dbt", "dbt", "test"])  # includes the python-vs-dbt KPI test
+    return {
+        "idempotent": first == second,
+        "tables_compared": len(first),
+        "kpi_failures": parity["failures"] if parity else [],
+        "kpis": parity["kpis"] if parity else None,
+        "assertions": f"{parity['passed']}/{parity['total_assertions']}" if parity else "dbt test passed",
     }
-    out_path = PROJECT_ROOT / "benchmarks" / "benchmark_results.json"
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
-    print(f"\n[benchmark] wrote {out_path}")
-    return report
+
+
+def run_gates(cfg: dict, engines: list[str], seed: int) -> dict:
+    print("[benchmark] gates: reset, load, build both engines, test, idempotency")
+    reset(cfg)
+    raw_cdc.run(cfg, "all", seed)
+    gates = {"input": fingerprint(cfg)}
+    for engine in ("python", "dbt"):
+        if engine in engines:
+            gates[engine] = gate_engine(engine, cfg)
+            ok = gates[engine]["idempotent"] and not gates[engine]["kpi_failures"]
+            print(f"  gate {engine}: idempotent={gates[engine]['idempotent']} {gates[engine]['assertions']}")
+            if not ok:
+                raise SystemExit(f"[benchmark] gate failed for {engine}; no timings written")
+    return gates
+
+
+# ---------- build samples ----------
+
+UPDATE_DELETE_SQL = {
+    "python": {
+        "inmon": "SELECT (SELECT COUNT(*) FROM edw_3nf.orders) AS orders_rows, (SELECT COUNT(*) FROM edw_3nf.orders WHERE is_deleted) AS orders_soft_deleted, (SELECT COUNT(*) FROM edw_3nf.lineitem WHERE is_deleted) AS lineitem_soft_deleted, (SELECT COUNT(*) FROM edw_3nf.customer) AS customer_rows",
+        "kimball": "SELECT (SELECT COUNT(*) FROM marts_kimball.dim_customer) AS dim_customer_rows, (SELECT COUNT(*) FROM marts_kimball.dim_customer WHERE is_current) AS dim_customer_current, (SELECT COUNT(*) FROM marts_kimball.dim_supplier) AS dim_supplier_rows, (SELECT COUNT(*) FROM marts_kimball.dim_part) AS dim_part_rows, (SELECT COUNT(*) FROM marts_kimball.fact_lineitem) AS fact_lineitem_rows",
+        "data_vault": "SELECT (SELECT COUNT(*) FROM raw_vault.sat_customer) AS sat_customer_rows, (SELECT COUNT(*) FROM raw_vault.sat_supplier) AS sat_supplier_rows, (SELECT COUNT(*) FROM raw_vault.sat_part) AS sat_part_rows, (SELECT COUNT(*) FROM raw_vault.sat_orders) AS sat_orders_rows, (SELECT COUNT(*) FROM raw_vault.sat_orders WHERE is_deleted) AS sat_orders_deleted_rows, (SELECT COUNT(*) FROM raw_vault.sat_lineitem WHERE is_deleted) AS sat_lineitem_deleted_rows",
+    },
+    "dbt": {
+        "inmon": "SELECT (SELECT COUNT(*) FROM dbt_edw_3nf.edw_orders) AS orders_rows, (SELECT COUNT(*) FROM dbt_edw_3nf.edw_orders WHERE is_deleted) AS orders_soft_deleted, (SELECT COUNT(*) FROM dbt_edw_3nf.edw_lineitem WHERE is_deleted) AS lineitem_soft_deleted, (SELECT COUNT(*) FROM dbt_edw_3nf.edw_customer) AS customer_rows",
+        "kimball": "SELECT (SELECT COUNT(*) FROM dbt_marts_kimball.dim_customer) AS dim_customer_rows, (SELECT COUNT(*) FROM dbt_marts_kimball.dim_customer WHERE is_current) AS dim_customer_current, (SELECT COUNT(*) FROM dbt_marts_kimball.dim_supplier) AS dim_supplier_rows, (SELECT COUNT(*) FROM dbt_marts_kimball.dim_part) AS dim_part_rows, (SELECT COUNT(*) FROM dbt_marts_kimball.fact_lineitem) AS fact_lineitem_rows",
+        "data_vault": "SELECT (SELECT COUNT(*) FROM dbt_raw_vault.sat_customer) AS sat_customer_rows, (SELECT COUNT(*) FROM dbt_raw_vault.sat_supplier) AS sat_supplier_rows, (SELECT COUNT(*) FROM dbt_raw_vault.sat_part) AS sat_part_rows, (SELECT COUNT(*) FROM dbt_raw_vault.sat_orders) AS sat_orders_rows, (SELECT COUNT(*) FROM dbt_raw_vault.sat_orders WHERE is_deleted) AS sat_orders_deleted_rows, (SELECT COUNT(*) FROM dbt_raw_vault.sat_lineitem WHERE is_deleted) AS sat_lineitem_deleted_rows",
+    },
+}
+
+
+def update_delete_state(cfg: dict, engine: str) -> dict:
+    conn = db.connect(cfg["warehouse"])
+    try:
+        return {a: dict(db.query(conn, sql)[0]) for a, sql in UPDATE_DELETE_SQL[engine].items()}
+    finally:
+        conn.close()
+
+
+def build_samples(engine: str, cfg: dict, warm: int, seed: int) -> dict:
+    """Sample = reset, snapshot, timed full build, mutate, timed incremental build, timed rebuild."""
+    full, incr, rebuild, before_after = [], [], [], None
+    for i in range(1 + warm):
+        label = "cold" if i == 0 else f"warm {i}/{warm}"
+        if i == 0:
+            restart_postgres(cfg)
+        reset(cfg)
+        raw_cdc.run(cfg, "snapshot", seed)
+        full.append(build(engine, cfg))
+        before = update_delete_state(cfg, engine)
+        raw_cdc.run(cfg, "mutate", seed)
+        incr.append(build(engine, cfg))
+        after = update_delete_state(cfg, engine)
+        before_after = {"before_mutate": before, "after_mutate": after}
+        rebuild.append(build(engine, cfg))
+        print(
+            f"  [{engine} {label}] full={full[-1]['total_ms']:.0f} ms "
+            f"incremental={incr[-1]['total_ms']:.0f} ms rebuild={rebuild[-1]['total_ms']:.0f} ms"
+        )
+    return {
+        "full_load": stats.summarize_timings(full),
+        "incremental": stats.summarize_timings(incr),
+        "idempotent_rebuild": stats.summarize_timings(rebuild),
+        "update_delete": before_after,
+    }
+
+
+# ---------- queries / storage / complexity ----------
+
+def explain_exec(conn, sql: str) -> dict:
+    doc = db.query(conn, f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql}")[0]["QUERY PLAN"][0]
+    plan = doc["Plan"]
+    return {
+        "exec_ms": float(doc.get("Execution Time") or 0),
+        "plan_ms": float(doc.get("Planning Time") or 0),
+        "shared_hit": float(plan.get("Shared Hit Blocks") or 0),
+        "shared_read": float(plan.get("Shared Read Blocks") or 0),
+    }
+
+
+def measure_queries(cfg: dict, engine: str, warm: int) -> dict:
+    track = TRACKS[engine]
+    queries = build_queries(track["edw"], track["kim"], track["bv"])
+    restart_postgres(cfg)
+    conn = db.connect(cfg["warehouse"])
+    try:
+        cold, samples, rows = {}, {}, {}
+        for q in queries:
+            for a in ARCHITECTURES:
+                key = (q["id"], a)
+                cold[key] = explain_exec(conn, q["sqls"][a])
+                rows[key] = len(db.query(conn, q["sqls"][a]))
+                samples[key] = []
+        for _ in range(warm):
+            for q in queries:
+                for a in ARCHITECTURES:
+                    samples[(q["id"], a)].append(explain_exec(conn, q["sqls"][a])["exec_ms"])
+        result = []
+        for q in queries:
+            archs = {
+                a: {
+                    "cold": cold[(q["id"], a)],
+                    "warm_exec_ms": stats.summarize(samples[(q["id"], a)]),
+                    "row_count": rows[(q["id"], a)],
+                }
+                for a in ARCHITECTURES
+            }
+            result.append({
+                "id": q["id"],
+                "name": q["name"],
+                "rows_match": len({v["row_count"] for v in archs.values()}) == 1,
+                "architectures": archs,
+            })
+        slowest = sorted(
+            ((s["warm_exec_ms"]["median"], q["id"], a) for q in result for a, s in q["architectures"].items()),
+            reverse=True,
+        )[:3]
+        sql_of = {q["id"]: q["sqls"] for q in queries}
+        plans = [
+            {
+                "query": qid,
+                "architecture": a,
+                "median_ms": med,
+                "plan": "\n".join(
+                    r["QUERY PLAN"]
+                    for r in db.query(conn, f"EXPLAIN (ANALYZE, BUFFERS) {sql_of[qid][a]}")
+                ),
+            }
+            for med, qid, a in slowest
+        ]
+    finally:
+        conn.close()
+    return {"queries": result, "slowest_plans": plans}
+
+
+STORAGE_SQL = """
+    SELECT n.nspname AS schema_name, c.relname AS table_name,
+           pg_table_size(c.oid)::BIGINT AS table_bytes,
+           pg_indexes_size(c.oid)::BIGINT AS index_bytes,
+           (xpath('/row/c/text()', query_to_xml(
+              format('select count(*) as c from %%I.%%I', n.nspname, c.relname), false, true, '')))[1]::text::bigint AS rows
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = ANY(%s) AND c.relkind IN ('r', 'p')
+    ORDER BY 1, 2
+"""
+
+
+def measure_storage(cfg: dict, engine: str) -> dict:
+    schemas = TRACKS[engine]["schemas"]
+    conn = db.connect(cfg["warehouse"])
+    try:
+        tables = [dict(r) for r in db.query(conn, STORAGE_SQL, (list(schemas),))]
+        views = db.query(
+            conn,
+            "SELECT n.nspname AS schema_name, COUNT(*)::INT AS views FROM pg_class c "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = ANY(%s) AND c.relkind = 'v' GROUP BY 1",
+            (list(schemas),),
+        )
+        raw = db.query(conn, "SELECT pg_total_relation_size('raw_cdc.cdc_events')::BIGINT AS b")[0]["b"]
+    finally:
+        conn.close()
+    view_count = {v["schema_name"]: v["views"] for v in views}
+    per_arch: dict[str, dict] = {}
+    for schema, arch in schemas.items():
+        agg = per_arch.setdefault(arch, {"tables": 0, "views": 0, "rows": 0, "table_bytes": 0, "index_bytes": 0})
+        agg["views"] += view_count.get(schema, 0)
+        for t in tables:
+            if t["schema_name"] == schema:
+                agg["tables"] += 1
+                agg["rows"] += t["rows"]
+                agg["table_bytes"] += t["table_bytes"]
+                agg["index_bytes"] += t["index_bytes"]
+    return {"per_architecture": per_arch, "tables": tables, "raw_cdc_total_bytes": raw}
+
+
+def measure_complexity() -> dict:
+    from warehouse_etl import cli
+
+    nodes: dict[str, int] = {}
+    for node in cli._build_all_nodes():
+        arch = arch_of_python_node(node["name"])
+        nodes[arch] = nodes.get(arch, 0) + 1
+    target = PROJECT_ROOT / "dbt_warehouse" / "target" / "manifest.json"
+    dbt_models: dict[str, int] = {}
+    if target.is_file():
+        for node in json.loads(target.read_text(encoding="utf-8"))["nodes"].values():
+            if node["resource_type"] in ("model", "snapshot"):
+                arch = arch_of_dbt_path(node["original_file_path"])
+                dbt_models[arch] = dbt_models.get(arch, 0) + 1
+    return {
+        "python": {"dag_nodes": nodes, "loc": complexity.python_loc(PROJECT_ROOT)},
+        "dbt": {"models_and_snapshots": dbt_models, "loc": complexity.dbt_loc(PROJECT_ROOT)},
+    }
+
+
+# ---------- metadata ----------
+
+def collect_meta(cfg: dict, warm: int, query_runs: int, seed: int) -> dict:
+    info = json.loads(sh(["docker", "info", "--format", "{{json .}}"]))
+    limits = {}
+    for name in CONTAINERS:
+        host = json.loads(sh(["docker", "inspect", "--format", "{{json .HostConfig}}", name]))
+        limits[name] = {"memory_bytes": host["Memory"], "cpus": host["NanoCpus"] / 1e9}
+    conn = db.connect(cfg["warehouse"])
+    try:
+        pg_version = db.query(conn, "SELECT version() AS v")[0]["v"]
+    finally:
+        conn.close()
+    try:
+        power = subprocess.run(["powercfg", "/getactivescheme"], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        power = None
+    return {
+        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "git_sha": sh(["git", "rev-parse", "HEAD"]).strip(),
+        "git_dirty": bool(sh(["git", "status", "--porcelain"]).strip()),
+        "scale_mode": cfg["tpch"]["scale_mode"],
+        "seed": seed,
+        "warm_samples": warm,
+        "query_warm_samples": query_runs,
+        "host": {"platform": platform.platform(), "python": platform.python_version(), "power_plan": power},
+        "docker": {
+            "server_version": info["ServerVersion"],
+            "ncpu": info["NCPU"],
+            "mem_total_bytes": info["MemTotal"],
+            "other_running_containers": [c for c in sh(["docker", "ps", "--format", "{{.Names}}"]).split() if c not in CONTAINERS],
+        },
+        "container_limits": limits,
+        "postgres": pg_version,
+    }
+
+
+# ---------- entry point ----------
+
+def run(cfg: dict, warm: int = 5, query_runs: int = 10, seed: int | None = None,
+        skip_dbt: bool = False, confirm_reset: bool = False) -> dict:
+    if not confirm_reset:
+        raise SystemExit("[benchmark] resets drop warehouse and dbt_* schemas; re-run with --confirm-reset")
+    if warm < 5:
+        raise SystemExit("[benchmark] protocol requires at least 5 warm samples")
+    seed = cfg["tpch"]["seed"] if seed is None else seed
+    engines = ["python"] + ([] if skip_dbt else ["dbt"])
+    meta = collect_meta(cfg, warm, query_runs, seed)
+    if meta["docker"]["other_running_containers"]:
+        print(f"[benchmark] WARNING: other containers running: {meta['docker']['other_running_containers']}")
+
+    gates = run_gates(cfg, engines, seed)
+    result: dict = {"meta": meta, "gates": gates, "engines": {}}
+    for engine in engines:
+        print(f"\n=== engine: {engine} ===")
+        data = build_samples(engine, cfg, warm, seed)
+        data["storage"] = measure_storage(cfg, engine)
+        data.update(measure_queries(cfg, engine, query_runs))
+        result["engines"][engine] = data
+    result["complexity"] = measure_complexity()
+
+    out = PROJECT_ROOT / "benchmarks" / "results" / (
+        f"{meta['generated_at'].replace(':', '')}-{meta['scale_mode']}-seed{seed}.json"
+    )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result, indent=2, default=str), encoding="utf-8")
+    print(f"\n[benchmark] wrote {out}")
+    return result
