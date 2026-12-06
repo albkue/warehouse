@@ -123,7 +123,7 @@ services:
     build:
       context: ./etl
       dockerfile: Dockerfile
-    container_name: warehouse-moonscript-etl
+    container_name: warehouse-python-etl
     mem_limit: 512m
     env_file:
       - .env
