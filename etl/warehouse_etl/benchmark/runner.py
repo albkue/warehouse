@@ -182,24 +182,29 @@ def run_gates(cfg: dict, engines: list[str], seed: int) -> dict:
 
 # ---------- build samples ----------
 
-UPDATE_DELETE_SQL = {
-    "python": {
-        "inmon": "SELECT (SELECT COUNT(*) FROM edw_3nf.orders) AS orders_rows, (SELECT COUNT(*) FROM edw_3nf.orders WHERE is_deleted) AS orders_soft_deleted, (SELECT COUNT(*) FROM edw_3nf.lineitem WHERE is_deleted) AS lineitem_soft_deleted, (SELECT COUNT(*) FROM edw_3nf.customer) AS customer_rows",
-        "kimball": "SELECT (SELECT COUNT(*) FROM marts_kimball.dim_customer) AS dim_customer_rows, (SELECT COUNT(*) FROM marts_kimball.dim_customer WHERE is_current) AS dim_customer_current, (SELECT COUNT(*) FROM marts_kimball.dim_supplier) AS dim_supplier_rows, (SELECT COUNT(*) FROM marts_kimball.dim_part) AS dim_part_rows, (SELECT COUNT(*) FROM marts_kimball.fact_lineitem) AS fact_lineitem_rows",
-        "data_vault": "SELECT (SELECT COUNT(*) FROM raw_vault.sat_customer) AS sat_customer_rows, (SELECT COUNT(*) FROM raw_vault.sat_supplier) AS sat_supplier_rows, (SELECT COUNT(*) FROM raw_vault.sat_part) AS sat_part_rows, (SELECT COUNT(*) FROM raw_vault.sat_orders) AS sat_orders_rows, (SELECT COUNT(*) FROM raw_vault.sat_orders WHERE is_deleted) AS sat_orders_deleted_rows, (SELECT COUNT(*) FROM raw_vault.sat_lineitem WHERE is_deleted) AS sat_lineitem_deleted_rows",
-    },
-    "dbt": {
-        "inmon": "SELECT (SELECT COUNT(*) FROM dbt_edw_3nf.edw_orders) AS orders_rows, (SELECT COUNT(*) FROM dbt_edw_3nf.edw_orders WHERE is_deleted) AS orders_soft_deleted, (SELECT COUNT(*) FROM dbt_edw_3nf.edw_lineitem WHERE is_deleted) AS lineitem_soft_deleted, (SELECT COUNT(*) FROM dbt_edw_3nf.edw_customer) AS customer_rows",
-        "kimball": "SELECT (SELECT COUNT(*) FROM dbt_marts_kimball.dim_customer) AS dim_customer_rows, (SELECT COUNT(*) FROM dbt_marts_kimball.dim_customer WHERE is_current) AS dim_customer_current, (SELECT COUNT(*) FROM dbt_marts_kimball.dim_supplier) AS dim_supplier_rows, (SELECT COUNT(*) FROM dbt_marts_kimball.dim_part) AS dim_part_rows, (SELECT COUNT(*) FROM dbt_marts_kimball.fact_lineitem) AS fact_lineitem_rows",
-        "data_vault": "SELECT (SELECT COUNT(*) FROM dbt_raw_vault.sat_customer) AS sat_customer_rows, (SELECT COUNT(*) FROM dbt_raw_vault.sat_supplier) AS sat_supplier_rows, (SELECT COUNT(*) FROM dbt_raw_vault.sat_part) AS sat_part_rows, (SELECT COUNT(*) FROM dbt_raw_vault.sat_orders) AS sat_orders_rows, (SELECT COUNT(*) FROM dbt_raw_vault.sat_orders WHERE is_deleted) AS sat_orders_deleted_rows, (SELECT COUNT(*) FROM dbt_raw_vault.sat_lineitem WHERE is_deleted) AS sat_lineitem_deleted_rows",
-    },
+PYTHON_UPDATE_DELETE_SQL = {
+    "inmon": "SELECT (SELECT COUNT(*) FROM edw_3nf.orders) AS orders_rows, (SELECT COUNT(*) FROM edw_3nf.orders WHERE is_deleted) AS orders_soft_deleted, (SELECT COUNT(*) FROM edw_3nf.lineitem WHERE is_deleted) AS lineitem_soft_deleted, (SELECT COUNT(*) FROM edw_3nf.customer) AS customer_rows",
+    "kimball": "SELECT (SELECT COUNT(*) FROM marts_kimball.dim_customer) AS dim_customer_rows, (SELECT COUNT(*) FROM marts_kimball.dim_customer WHERE is_current) AS dim_customer_current, (SELECT COUNT(*) FROM marts_kimball.dim_supplier) AS dim_supplier_rows, (SELECT COUNT(*) FROM marts_kimball.dim_part) AS dim_part_rows, (SELECT COUNT(*) FROM marts_kimball.fact_lineitem) AS fact_lineitem_rows",
+    "data_vault": "SELECT (SELECT COUNT(*) FROM raw_vault.sat_customer) AS sat_customer_rows, (SELECT COUNT(*) FROM raw_vault.sat_supplier) AS sat_supplier_rows, (SELECT COUNT(*) FROM raw_vault.sat_part) AS sat_part_rows, (SELECT COUNT(*) FROM raw_vault.sat_orders) AS sat_orders_rows, (SELECT COUNT(*) FROM raw_vault.sat_orders WHERE is_deleted) AS sat_orders_deleted_rows, (SELECT COUNT(*) FROM raw_vault.sat_lineitem WHERE is_deleted) AS sat_lineitem_deleted_rows",
+
 }
+
+
+def update_delete_sql(engine: str) -> dict[str, str]:
+    if engine == "python":
+        return PYTHON_UPDATE_DELETE_SQL
+    prefixed = {}
+    for arch, sql in PYTHON_UPDATE_DELETE_SQL.items():
+        for schema in ("edw_3nf", "marts_kimball", "raw_vault"):
+            sql = sql.replace(f"{schema}.", f"dbt_{schema}.")
+        prefixed[arch] = sql
+    return prefixed
 
 
 def update_delete_state(cfg: dict, engine: str) -> dict:
     conn = db.connect(cfg["warehouse"])
     try:
-        return {a: dict(db.query(conn, sql)[0]) for a, sql in UPDATE_DELETE_SQL[engine].items()}
+        return {a: dict(db.query(conn, sql)[0]) for a, sql in update_delete_sql(engine).items()}
     finally:
         conn.close()
 

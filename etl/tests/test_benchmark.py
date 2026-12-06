@@ -93,3 +93,11 @@ def test_report_renders_only_json_values():
 
     assert "9,047 raw_cdc rows" in text and "+3" in text and "Seq Scan" in text
     assert "| python | **total** |" in text and "1.00x" in text
+
+
+def test_dbt_update_delete_sql_uses_dbt_schemas():
+    sql = runner.update_delete_sql("dbt")
+
+    assert set(sql) == set(runner.update_delete_sql("python"))
+    assert "dbt_raw_vault.sat_customer" in sql["data_vault"] and " raw_vault." not in sql["data_vault"]
+    assert "dbt_edw_3nf.orders" in sql["inmon"]
