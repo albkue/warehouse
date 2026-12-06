@@ -46,7 +46,7 @@ def load() -> dict[str, Any]:
         },
         "kafka": {
             "brokers": env_str("KAFKA_BROKERS", "kafka:9092"),
-            "group_id": env_str("KAFKA_GROUP_ID", "warehouse-moonscript-sink"),
+            "group_id": env_str("KAFKA_GROUP_ID", "warehouse-python-sink"),
             "batch_size": env_int("KAFKA_BATCH_SIZE", 2000),
             "topics": TPCH_TOPICS,
         },
